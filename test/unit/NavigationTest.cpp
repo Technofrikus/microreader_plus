@@ -592,8 +592,10 @@ bool is_white(DrawBuffer& buf, int x, int y) {
 }
 }  // namespace
 
-// The blink draws black pixels over the displayed page, then restores it.
-TEST(BlinkOverlay, InkOverPageThenRestore) {
+// The blink's frame sequence uses only the two framebuffers: open eye over a
+// copy of the page, then (after the swap) closed eye over the clean page, then
+// the open-eye frame again as it is. See ReaderScreen::show_blink_().
+TEST(BlinkOverlay, FrameSequenceWithoutSavedCopy) {
   NullDisplay disp;
   const DeviceConfig cfg = DeviceConfig::x4();
   DrawBuffer buf(disp, cfg);
@@ -601,23 +603,63 @@ TEST(BlinkOverlay, InkOverPageThenRestore) {
   buf.set_pixel(100, 100, false);  // "text" under the eye
   buf.refresh();                   // the page is now the displayed frame
 
-  DrawBuffer::RegionSave page;
-  ASSERT_TRUE(buf.save_displayed_region(90, 90, 40, 40, page));
-  ASSERT_TRUE(page.ok());
+  // 16x16 bitmaps: "open" inks the first row, "closed" the last row.
+  uint8_t open[16 * 2], closed[16 * 2];
+  memset(open, 0xFF, sizeof(open));
+  memset(closed, 0xFF, sizeof(closed));
+  open[0] = open[1] = 0x00;
+  closed[30] = closed[31] = 0x00;
 
-  // 16x16 bitmap: first row all black, the rest white (transparent).
-  uint8_t bmp[16 * 2];
-  memset(bmp, 0xFF, sizeof(bmp));
-  bmp[0] = bmp[1] = 0x00;
+  ASSERT_TRUE(buf.start_overlay_frame());
+  buf.draw_ink_1bit(open, 95, 95, 16, 16);
+  EXPECT_FALSE(is_white(buf, 95, 95));    // ink
+  EXPECT_FALSE(is_white(buf, 110, 95));   // ink, last column
+  EXPECT_TRUE(is_white(buf, 100, 101));   // transparent: stays page (white)
+  EXPECT_FALSE(is_white(buf, 100, 100));  // transparent: the page's black pixel survives
+  buf.refresh();
 
-  buf.start_overlay_frame();
-  buf.draw_ink_1bit(bmp, 95, 95, 16, 16);
-  EXPECT_FALSE(is_white(buf, 95, 95));   // ink
-  EXPECT_FALSE(is_white(buf, 110, 95));  // ink, last column
-  EXPECT_TRUE(is_white(buf, 100, 101));  // transparent: stays page (white)
-  EXPECT_FALSE(is_white(buf, 100, 100)); // transparent: the page's black pixel survives
+  // After the swap the frame being drawn is the clean page.
+  EXPECT_TRUE(is_white(buf, 95, 95));
+  EXPECT_FALSE(is_white(buf, 100, 100));
+  buf.draw_ink_1bit(closed, 95, 95, 16, 16);
+  EXPECT_FALSE(is_white(buf, 95, 110));
+  EXPECT_TRUE(is_white(buf, 95, 95));
+  buf.refresh();
 
-  buf.restore_region(page);
-  EXPECT_TRUE(is_white(buf, 95, 95));    // ink gone
-  EXPECT_FALSE(is_white(buf, 100, 100)); // page back
+  // ...and now the open-eye frame again.
+  EXPECT_FALSE(is_white(buf, 95, 95));
+  EXPECT_TRUE(is_white(buf, 95, 110));
+  EXPECT_FALSE(is_white(buf, 100, 100));
+}
+
+// Ink is clipped to the screen; the displayed frame must be known.
+TEST(BlinkOverlay, ClipsAndNeedsKnownFrame) {
+  NullDisplay disp;
+  const DeviceConfig cfg = DeviceConfig::x4();
+  DrawBuffer buf(disp, cfg);
+  buf.fill(true);
+  buf.refresh();
+  uint8_t ink[16 * 2];
+  memset(ink, 0x00, sizeof(ink));
+  ASSERT_TRUE(buf.start_overlay_frame());
+  buf.draw_ink_1bit(ink, -8, buf.height() - 8, 16, 16);  // only the top-right 8x8 is on screen
+  EXPECT_FALSE(is_white(buf, 0, buf.height() - 1));
+  EXPECT_FALSE(is_white(buf, 7, buf.height() - 8));
+  EXPECT_TRUE(is_white(buf, 8, buf.height() - 8));
+
+  // Same in landscape (Deg0).
+  buf.set_rotation(Rotation::Deg0);
+  buf.fill(true);
+  buf.draw_ink_1bit(ink, buf.width() - 4, 2, 16, 16);
+  const auto& c = buf.config();
+  auto white0 = [&](int x, int y) {
+    const int px = x + c.panel_offset_x;
+    return (buf.render_buf()[y * c.stride + px / 8] & (0x80 >> (px & 7))) != 0;
+  };
+  EXPECT_FALSE(white0(buf.width() - 1, 2));
+  EXPECT_FALSE(white0(buf.width() - 4, 17));
+  EXPECT_TRUE(white0(buf.width() - 5, 2));
+
+  buf.reset_after_scratch(true);
+  EXPECT_FALSE(buf.start_overlay_frame());
 }

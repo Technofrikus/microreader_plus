@@ -68,7 +68,7 @@ static std::string get_menu_font_label(int size) {
 static std::string get_blink_label(uint8_t minutes) {
   if (minutes == 0)
     return "Blink Reminder: Off";
-  if (minutes < ReaderSettings::kBlinkMinMinutes)  // debug "every page" step
+  if (ReaderSettings::blink_every_page(minutes))
     return "Blink Reminder: Every page";
   return "Blink Reminder: " + std::to_string(minutes) + " min";
 }

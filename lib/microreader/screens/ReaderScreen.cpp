@@ -740,6 +740,7 @@ void ReaderScreen::start(DrawBuffer& buf, IRuntime& runtime) {
   layout_engine_.set_hyphenation_lang(detect_language(mrb_.metadata().language));
   reset_eta_();  // Reset ETA tracking for new book/session
   last_blink_ms_ = now_ms_();
+  blink_minutes_seen_ = reader_settings_.blink_minutes;
   render_page_(buf);
   // Stamp the start of the first page's display for ETA measurement.
   page_display_start_ms_ = now_ms_();
@@ -766,6 +767,8 @@ void ReaderScreen::resume(DrawBuffer& buf, IRuntime& runtime) {
   runtime_ = &runtime;
   if (!open_ok_)
     return;
+  // Time spent in a child screen (options, chapters, links) is not reading time.
+  last_blink_ms_ += now_ms_() - paused_at_ms_;
 
   // Handle pending chapter jump (from ChapterSelectScreen).
   if (app_ && app_->chapter_select()->has_pending()) {
@@ -830,35 +833,40 @@ void ReaderScreen::stop() {
   buf_ = nullptr;
 }
 
-bool ReaderScreen::blink_due_() const {
+bool ReaderScreen::blink_due_() {
   const uint8_t minutes = reader_settings_.blink_minutes;
+  if (minutes != blink_minutes_seen_) {
+    // Switched on or to another interval: count from now, not from the book's open.
+    blink_minutes_seen_ = minutes;
+    last_blink_ms_ = now_ms_();
+  }
   if (minutes == 0)
     return false;
-  if (minutes < ReaderSettings::kBlinkMinMinutes)  // debug "every page"
+  if (ReaderSettings::blink_every_page(minutes))
     return true;
   return now_ms_() - last_blink_ms_ >= static_cast<uint32_t>(minutes) * 60000u;
 }
 
 void ReaderScreen::show_blink_(DrawBuffer& buf) {
-  const uint8_t* frames[3] = {kBlink1, kBlink2, kBlink1};  // open, closed, open
   const int x = (buf.width() - kBlinkWidth) / 2;
   const int y = (buf.height() - kBlinkHeight) / 2;
+  // Stamped whatever happens, so a skipped blink is not retried on every page turn.
+  last_blink_ms_ = now_ms_();
 
-  // The current page is on the glass. Remember what lies under the eye so each
-  // frame starts from the clean page. The new page is rendered by the caller,
-  // straight over the last frame.
-  DrawBuffer::RegionSave page;
-  if (!buf.save_displayed_region(x, y, kBlinkWidth, kBlinkHeight, page)) {
-    MR_LOGI("reader", "blink skipped: no memory for the page under the eye");
+  // Only the black pixels go over the page; the white of the bitmap is transparent.
+  // Frame 1: open eye over a copy of the page on the glass.
+  if (!buf.start_overlay_frame()) {
+    MR_LOGI("reader", "blink skipped: displayed frame unknown");
     return;
   }
-  // Only the black pixels go over the page; the white of the bitmap is transparent.
-  for (const uint8_t* frame : frames) {
-    buf.start_overlay_frame();
-    buf.restore_region(page);
-    buf.draw_ink_1bit(frame, x, y, kBlinkWidth, kBlinkHeight);
-    buf.refresh();
-  }
+  buf.draw_ink_1bit(kBlink1, x, y, kBlinkWidth, kBlinkHeight);
+  buf.refresh();
+  // refresh() swapped the buffers, so the frame being drawn is the clean page again.
+  buf.draw_ink_1bit(kBlink2, x, y, kBlinkWidth, kBlinkHeight);
+  buf.refresh();
+  // ...and now it is frame 1 again (page + open eye): show it as it is.
+  buf.refresh();
+  // The caller renders the next page over the last frame.
   last_blink_ms_ = now_ms_();
 }
 

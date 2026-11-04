@@ -91,11 +91,17 @@ struct ReaderSettings {
   // Debug builds only: blink on every page turn (for checking the frames).
   static constexpr uint8_t kBlinkEveryPage = 1;
 #endif
-  static bool blink_valid(unsigned minutes) {
+  // The debug "every page" step; always false in release builds.
+  static bool blink_every_page(unsigned minutes) {
 #if MR_ETA_DEBUG
-    if (minutes == kBlinkEveryPage) return true;
+    return minutes == kBlinkEveryPage;
+#else
+    (void)minutes;
+    return false;
 #endif
-    return minutes >= kBlinkMinMinutes && minutes <= kBlinkMaxMinutes;
+  }
+  static bool blink_valid(unsigned minutes) {
+    return blink_every_page(minutes) || (minutes >= kBlinkMinMinutes && minutes <= kBlinkMaxMinutes);
   }
   // Next/previous value in the cycle Off -> 15 -> ... -> 60 -> [Every page] -> Off.
   static uint8_t blink_cycle(uint8_t minutes, bool forward) {
@@ -106,11 +112,11 @@ struct ReaderSettings {
 #endif
     if (forward) {
       if (minutes == 0) return kBlinkMinMinutes;
-      if (minutes < kBlinkMinMinutes) return 0;  // Every page -> Off
+      if (blink_every_page(minutes)) return 0;
       return minutes >= kBlinkMaxMinutes ? kAfterMax : static_cast<uint8_t>(minutes + kBlinkStepMinutes);
     }
     if (minutes == 0) return kAfterMax == 0 ? kBlinkMaxMinutes : kAfterMax;
-    if (minutes < kBlinkMinMinutes) return kBlinkMaxMinutes;  // Every page -> 60
+    if (blink_every_page(minutes)) return kBlinkMaxMinutes;
     return minutes <= kBlinkMinMinutes ? 0 : static_cast<uint8_t>(minutes - kBlinkStepMinutes);
   }
 

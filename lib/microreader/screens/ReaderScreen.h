@@ -86,7 +86,10 @@ class ReaderScreen final : public IScreen {
   void start(DrawBuffer& buf, IRuntime& runtime) override;
   void stop() override;
   // pause(): keep mrb_ open while a child screen (options/chapter) is active.
-  void pause() override {}
+  // Also remembers when, so the blink reminder skips the time spent there.
+  void pause() override {
+    paused_at_ms_ = now_ms_();
+  }
   // resume(): return from a child screen — handle any pending navigation, then re-render.
   void resume(DrawBuffer& buf, IRuntime& runtime) override;
   void update(const ButtonState& buttons, DrawBuffer& buf, IRuntime& runtime) override;
@@ -266,10 +269,15 @@ class ReaderScreen final : public IScreen {
   // Blink reminder (ReaderSettings::blink_minutes). last_blink_ms_ is the
   // reference point: the book's open, or the last time the eyes were shown.
   uint32_t last_blink_ms_ = 0;
+  // When a child screen was pushed (pause()); resume() moves last_blink_ms_ on by that time.
+  uint32_t paused_at_ms_ = 0;
+  // The interval last_blink_ms_ counts for; a change restarts the count.
+  uint8_t blink_minutes_seen_ = 0;
   // True once the interval has elapsed; checked on each page turn.
-  bool blink_due_() const;
-  // Blink open, closed, open (black pixels only) over the page on the glass.
-  // The caller then renders the next page over the last frame.
+  bool blink_due_();
+  // Blink open, closed, open (black pixels only) over the page on the glass,
+  // using the two framebuffers (no allocation). The caller then renders the
+  // next page over the last frame.
   void show_blink_(DrawBuffer& buf);
 
   bool decode_image_to_buffer_(uint16_t img_key, uint32_t offset, DrawBuffer& buf, int dest_x, int dest_y,

@@ -39,6 +39,7 @@ for _, _, px in imgs:
         for x in range(w):
             if px[y][x]:
                 x0, y0, x1, y1 = min(x0, x), min(y0, y), max(x1, x + 1), max(y1, y + 1)
+assert x1 > x0 and y1 > y0, "no dark pixels found (palette index 0/1 must be the dark colours)"
 x0 -= x0 % 8  # byte-align the left edge too
 cw, ch = (x1 - x0 + 7) // 8 * 8, y1 - y0
 stride = cw // 8
