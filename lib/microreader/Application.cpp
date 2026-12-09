@@ -338,6 +338,20 @@ void Application::do_sleep_(DrawBuffer& buf) {
   running_ = false;
 }
 
+void Application::do_low_battery_sleep_(DrawBuffer& buf) {
+  MR_DIAG("sleep", "low_battery screen=%s uptime=%lu", top_screen_name(), static_cast<unsigned long>(uptime_ms_));
+  // State first: the refresh is the big current draw, and if the battery gives
+  // out during it the reading position must already be on the card.
+  if (IScreen* top = screen_mgr_.top())
+    top->stop();
+  save_settings_();
+  log_battery_event_("LOWBATT");
+  if (low_battery_latch_fn_)
+    low_battery_latch_fn_();
+  low_battery::show_icon(buf);
+  running_ = false;
+}
+
 void Application::log_battery_event_(const char* event) {
   if (!data_dir_ || !runtime_)
     return;
@@ -440,6 +454,21 @@ void Application::update(const ButtonState& buttons, uint32_t dt_ms, DrawBuffer&
       do_sleep_(buf);
       return;
     }
+  }
+
+  // Low battery: sampled every few seconds, never while the panel is still
+  // refreshing (the X4 returns from a refresh at once and the voltage sags
+  // until the waveform ends).
+  if (low_battery_.tick(dt_ms) && !buf.display().is_busy()) {
+    const std::optional<int> mv = runtime.battery_voltage_mv();
+    if (low_battery_.sample(mv, external_power_)) {
+      MR_LOGI("batt", "low battery: %d mV < %d mV, shutting down", mv.value_or(-1), low_battery::kShutdownMv);
+      do_low_battery_sleep_(buf);
+      return;
+    }
+    if (low_battery_.low_count() > 0)
+      MR_LOGI("batt", "low reading %d/%d: %d mV", low_battery_.low_count(), low_battery::kSamplesNeeded,
+              mv.value_or(-1));
   }
 
   if (buttons_.is_pressed(Button::Power)) {

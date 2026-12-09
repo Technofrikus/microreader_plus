@@ -134,6 +134,7 @@ add_executable(unit_tests
     unit/SleepImageListTest.cpp
     unit/HidReportTest.cpp
     unit/BookIndexTest.cpp
+    unit/LowBatteryTest.cpp
 )
 target_include_directories(unit_tests PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/support
@@ -181,6 +182,7 @@ add_executable(microreader_tests
     integration/HrBackwardTest.cpp
     unit/LinksScreenTest.cpp
     unit/BookIndexTest.cpp
+    unit/LowBatteryTest.cpp
     unit/FolderBrowsingTest.cpp
 )
 target_include_directories(microreader_tests PRIVATE

@@ -18,6 +18,7 @@
 #include "microreader/Application.h"
 #include "microreader/DiagnosticLog.h"
 #include "microreader/HeapLog.h"
+#include "microreader/LowBattery.h"
 #include "microreader/Loop.h"
 #include "microreader/content/Book.h"
 #include "microreader/content/BookIndex.h"
@@ -80,6 +81,81 @@ static bool ensure_dir(const char* path) {
     return true;
   mkdir(path, 0775);
   return dir_exists(path);
+}
+
+// --- Low battery ---------------------------------------------------------------
+// NVS key "lowbat" (u8): set right before the low-battery icon is drawn, so a
+// later boot knows the icon is already on the glass and doesn't redraw it on
+// every press of the power button. Cleared at the first normal boot.
+static constexpr const char* kNvsLowBat = "lowbat";
+
+static bool low_battery_latched() {
+  nvs_handle_t nvs;
+  uint8_t v = 0;
+  if (nvs_open("microreader", NVS_READONLY, &nvs) == ESP_OK) {
+    nvs_get_u8(nvs, kNvsLowBat, &v);
+    nvs_close(nvs);
+  }
+  return v != 0;
+}
+
+static void set_low_battery_latch(bool on) {
+  nvs_handle_t nvs;
+  if (nvs_open("microreader", NVS_READWRITE, &nvs) != ESP_OK)
+    return;
+  if (on)
+    nvs_set_u8(nvs, kNvsLowBat, 1);
+  else
+    nvs_erase_key(nvs, kNvsLowBat);
+  nvs_commit(nvs);
+  nvs_close(nvs);
+}
+
+#ifndef QEMU_BUILD
+static void enter_deep_sleep();
+#endif
+
+// Runs before the display or the SD card is touched: a battery too weak for a
+// refresh would otherwise brown the chip out half-way through the first frame,
+// and do so again on every press of the power button.
+static void low_battery_boot_check(Esp32Runtime& runtime, EInkDisplay& epd, microreader::DrawBuffer& buf) {
+#ifndef QEMU_BUILD
+  namespace lb = microreader::low_battery;
+  const bool latched = low_battery_latched();
+  const bool brownout = esp_reset_reason() == ESP_RST_BROWNOUT;
+
+  // X4: average a few ADC conversions (each is a fresh read). X3: the fuel
+  // gauge is polled at most once a second, so this is one I2C read.
+  long sum = 0;
+  int n = 0;
+  for (int i = 0; i < 8; ++i) {
+    const std::optional<int> mv = runtime.battery_voltage_mv();
+    if (lb::plausible(mv)) {
+      sum += *mv;
+      ++n;
+    }
+  }
+  const std::optional<int> mv = n > 0 ? std::optional<int>(static_cast<int>(sum / n)) : std::nullopt;
+  const lb::BootAction action = lb::boot_action(mv, latched, brownout);
+  ESP_LOGI("batt", "boot check: %d mV latched=%d brownout=%d -> %d", mv.value_or(-1), (int)latched, (int)brownout,
+           (int)action);
+
+  if (action == lb::BootAction::Normal) {
+    if (latched)
+      set_low_battery_latch(false);
+    return;
+  }
+  if (action == lb::BootAction::ShowIcon) {
+    set_low_battery_latch(true);  // before the refresh: it may not survive it
+    epd.begin();
+    lb::show_icon(buf);
+  }
+  enter_deep_sleep();
+#else
+  (void)runtime;
+  (void)epd;
+  (void)buf;
+#endif
 }
 
 static void verify_ota() {
@@ -180,6 +256,8 @@ extern "C" void app_main(void) {
   static microreader::Application app;
   static microreader::DrawBuffer buf(epd, device_config);
 
+  low_battery_boot_check(runtime, epd, buf);
+
 #ifndef QEMU_BUILD
   // After a software reset give the serial monitor a brief moment to reattach.
   if (esp_reset_reason() == ESP_RST_SW) {
@@ -257,6 +335,7 @@ extern "C" void app_main(void) {
            (unsigned long)heap_caps_get_largest_free_block(MALLOC_CAP_8BIT));
 
   app.set_invalidate_font_fn([]() { FontPartition::invalidate(); });
+  app.set_low_battery_latch_fn([]() { set_low_battery_latch(true); });
 
   app.start(buf, runtime);
   MR_DIAG("boot", "app_ready screen=%s free=%lu largest=%lu", app.top_screen_name(),
@@ -281,9 +360,11 @@ extern "C" void app_main(void) {
   while (runtime.should_continue() && app.running()) {
     // Suppress auto-sleep while a PC is connected over USB.
 #ifndef QEMU_BUILD
-    if (usb_serial_jtag_is_connected()) {
+    const bool usb = usb_serial_jtag_is_connected();
+    if (usb) {
       app.keep_awake();
     }
+    app.set_external_power(usb);
 #endif
 
     // Check if a new font was uploaded via serial.
@@ -477,11 +558,17 @@ extern "C" void app_main(void) {
   // Unmount SD card and release CS pin to minimise sleep current.
   sd_deinit();
 
-  // Enter deep sleep; wake on power button press (active LOW, GPIO 3).
+  enter_deep_sleep();
+#endif  // QEMU_BUILD
+}
+
+#ifndef QEMU_BUILD
+// Deep sleep; wake on power button press (active LOW, GPIO 3).
+static void enter_deep_sleep() {
   esp_sleep_enable_gpio_wakeup_on_hp_periph_powerdown(1ULL << kPowerPin, ESP_GPIO_WAKEUP_GPIO_LOW);
   // No ROM boot banner on the next wake (~0.4 KB at 115200 baud on UART0).
   // A cold power-on still prints it.
   esp_deep_sleep_disable_rom_logging();
   esp_deep_sleep_start();
-#endif  // QEMU_BUILD
 }
+#endif  // QEMU_BUILD

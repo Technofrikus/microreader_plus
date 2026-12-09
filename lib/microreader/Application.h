@@ -6,6 +6,7 @@
 #include "FontManager.h"
 #include "DebugConfig.h"
 #include "Input.h"
+#include "LowBattery.h"
 #include "Runtime.h"
 #include "ScreenManager.h"
 #include "display/DrawBuffer.h"
@@ -107,6 +108,9 @@ class Application {
   // event is "BOOT" or "SLEEP". No-op if data_dir_ or runtime_ is unset.
   void log_battery_event_(const char* event);
 
+  // Low battery: save state, put the charge icon on the glass, stop running.
+  void do_low_battery_sleep_(DrawBuffer& buf);
+
   // Font management. set_reader_font() also propagates to the reader screen.
   void set_reader_font(const BitmapFontSet* fonts) {
     reader_font_ = fonts;
@@ -141,6 +145,18 @@ class Application {
   void set_invalidate_font_fn(std::function<void()> fn) {
     invalidate_font_fn_ = std::move(fn);
   }
+  // Called right before the low-battery icon is drawn, so the platform can
+  // remember (in NVS) that the icon is on the glass even if the refresh
+  // browns the chip out half-way. The next boot then stays asleep quietly
+  // until the battery has recovered (see low_battery::boot_action()).
+  void set_low_battery_latch_fn(std::function<void()> fn) {
+    low_battery_latch_fn_ = std::move(fn);
+  }
+  // External power present (USB connected): the low-battery guard is off.
+  void set_external_power(bool v) {
+    external_power_ = v;
+  }
+
   void invalidate_font() {
     if (invalidate_font_fn_)
       invalidate_font_fn_();
@@ -386,6 +402,9 @@ class Application {
   const BitmapFontSet* reader_font_ = nullptr;
   FontManager* font_manager_ = nullptr;
   std::function<void()> invalidate_font_fn_;
+  std::function<void()> low_battery_latch_fn_;
+  low_battery::Guard low_battery_;
+  bool external_power_ = false;
 
   IScreen* screen_for_(ScreenId id);
 };
