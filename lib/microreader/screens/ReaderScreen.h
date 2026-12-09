@@ -34,6 +34,9 @@ class ReaderScreen final : public IScreen {
   std::string get_path() {
     return path_;
   }
+  const std::string& path() const {
+    return path_;
+  }
   ReaderScreen() = default;
   explicit ReaderScreen(std::string epub_path) : path_(std::move(epub_path)) {}
 

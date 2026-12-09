@@ -27,6 +27,7 @@
 #include "microreader/firmware/FirmwareMeta.h"
 #include "microreader/display/DrawBuffer.h"
 #include "nvs_flash.h"
+#include "crash_rtc.h"
 #include "runtime.h"
 #include "sdcard.h"
 #include "serial_communication.h"
@@ -223,6 +224,9 @@ static void verify_wakeup_press() {
 }
 
 extern "C" void app_main(void) {
+  // Before anything allocates: keep the crashed session's heap record and
+  // start this session's (written to crash_log.csv by Application::start).
+  crash_rtc::init();
   verify_ota();
   verify_wakeup_press();
 

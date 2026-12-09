@@ -15,6 +15,7 @@
 #include "freertos/task.h"
 #include "hal/adc_types.h"
 
+#include "crash_rtc.h"
 #include "microreader/Input.h"
 #include "microreader/Runtime.h"
 #include "microreader/display/DeviceConfig.h"
@@ -104,6 +105,14 @@ class Esp32Runtime final : public microreader::IRuntime {
 
   void yield() override {
     vTaskDelay(1);
+  }
+
+  void note_state(const char* screen, const char* book, uint32_t boot) override {
+    crash_rtc::note(screen, book, boot);
+  }
+
+  bool take_crash_record(microreader::crash_info::CrashRecord& out, int& reset_reason) override {
+    return crash_rtc::take(out, reset_reason);
   }
 
  private:

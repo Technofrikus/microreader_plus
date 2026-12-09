@@ -135,6 +135,8 @@ void Application::start(DrawBuffer& buf, IRuntime& runtime) {
     }
   }
   log_battery_event_("BOOT");
+  log_previous_crash_();
+  note_state_(runtime);
 }
 
 void Application::auto_open_book(const char* epub_path, DrawBuffer& buf, IRuntime& runtime) {
@@ -403,6 +405,32 @@ void Application::log_battery_event_(const char* event) {
           is_boot ? wake_cause : -1, is_boot ? reset_reason : -1);
 }
 
+void Application::note_state_(IRuntime& runtime) {
+  crash_note_ms_ = 0;
+  const char* book = screen_mgr_.contains(&reader_) ? reader_.path().c_str() : "";
+  runtime.note_state(top_screen_name(), book, boot_count_);
+}
+
+void Application::log_previous_crash_() {
+  if (!data_dir_ || !runtime_)
+    return;
+  crash_info::CrashRecord rec;
+  int reset_reason = 0;
+  if (!runtime_->take_crash_record(rec, reset_reason))
+    return;
+  char row[256];
+  crash_info::format_row(row, sizeof(row), boot_count_, reset_reason, rec);
+  MR_LOGI("crash", "previous session crashed: %s", row);
+  std::string path = std::string(data_dir_) + "/crash_log.csv";
+  FILE* f = std::fopen(path.c_str(), "a");
+  if (!f)
+    return;
+  if (std::ftell(f) == 0)
+    std::fputs(crash_info::kCsvHeader, f);
+  std::fputs(row, f);
+  std::fclose(f);
+}
+
 void Application::update(const ButtonState& buttons, uint32_t dt_ms, DrawBuffer& buf, IRuntime& runtime) {
   if (!started_)
     start(buf, runtime);
@@ -477,6 +505,12 @@ void Application::update(const ButtonState& buttons, uint32_t dt_ms, DrawBuffer&
   }
 
   buf.clear_loading_flag();
+
+  // Heap record for crash_log.csv: before a press is handled (page turns and
+  // screen changes are where the big allocations happen) and every 5 s.
+  crash_note_ms_ += dt_ms;
+  if (buttons_.pressed_latch != 0 || crash_note_ms_ >= 5000)
+    note_state_(runtime);
 
   IScreen* top = screen_mgr_.top();
   if (top) {

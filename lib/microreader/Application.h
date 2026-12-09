@@ -108,6 +108,12 @@ class Application {
   // event is "BOOT" or "SLEEP". No-op if data_dir_ or runtime_ is unset.
   void log_battery_event_(const char* event);
 
+  // Crash diagnostics (CrashInfo.h): note_state_() hands the screen and book
+  // to the runtime, which samples the heap; log_previous_crash_() appends the
+  // crashed session's record to crash_log.csv on the boot after a crash.
+  void note_state_(IRuntime& runtime);
+  void log_previous_crash_();
+
   // Low battery: save state, put the charge icon on the glass, stop running.
   void do_low_battery_sleep_(DrawBuffer& buf);
 
@@ -346,6 +352,7 @@ class Application {
 #if MR_DIAGNOSTIC_LOG
   uint32_t diag_heartbeat_ms_ = 0;
 #endif
+  uint32_t crash_note_ms_ = 0;  // time since the last note_state_()
 
   bool started_ = false;
   bool running_ = true;
