@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cstddef>
 #include <cstdint>
 
 namespace microreader {
@@ -25,11 +26,20 @@ bool convert_bmp_to_mgr2(const char* bmp_path, const char* mgr_out_path,
 // The output carries NO format byte; the format is identified by the file NAME:
 //   *.mgr    = legacy 2bpp packed (needs runtime decode)
 //   *.1b.mgr = two 1-bit planes (no decode needed)
+//
+// bw_buf/red_buf: optional caller memory for the two output planes, each
+// plane_buf_size bytes. On the device pass the two framebuffers: the heap
+// rarely has room for two ~52KB planes, and without them the conversion falls
+// back to a path that rescans a portrait source ~50 times. Buffers that are
+// missing or too small are replaced by heap allocations.
 // Returns true on success; on failure any partial output file is removed.
 bool convert_bmp_to_mgr2_1bit(const char* bmp_path, const char* mgr_out_path,
                               int out_w = 800, int out_h = 480,
                               BmpSleepProgressCallback progress = nullptr,
                               void* progress_context = nullptr,
-                              int progress_step = 25);
+                              int progress_step = 25,
+                              uint8_t* bw_buf = nullptr,
+                              uint8_t* red_buf = nullptr,
+                              size_t plane_buf_size = 0);
 
 }  // namespace microreader

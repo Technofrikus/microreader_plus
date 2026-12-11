@@ -1,5 +1,7 @@
 #include "BmpSleepConverter.h"
 
+#include "../HeapLog.h"
+
 #include <algorithm>
 #include <cstdint>
 #include <cstdio>
@@ -288,9 +290,17 @@ bool convert_bmp_to_mgr2_1bit(const char* bmp_path, const char* mgr_out_path,
                               int out_w, int out_h,
                               BmpSleepProgressCallback progress,
                               void* progress_context,
-                              int progress_step) {
+                              int progress_step,
+                              uint8_t* bw_buf,
+                              uint8_t* red_buf,
+                              size_t plane_buf_size) {
+    const long long t_start = mr_now_us();
+    long long read_us = 0;
     FILE* f = std::fopen(bmp_path, "rb");
     if (!f) return false;
+    // Unbuffered: the rows are read in large blocks below, which should reach
+    // the card as single reads instead of being chopped up by stdio.
+    std::setvbuf(f, nullptr, _IONBF, 0);
 
     uint8_t fhdr[14];
     if (std::fread(fhdr, 1, 14, f) != 14 || fhdr[0] != 'B' || fhdr[1] != 'M') {
@@ -318,6 +328,7 @@ bool convert_bmp_to_mgr2_1bit(const char* bmp_path, const char* mgr_out_path,
     const bool top_down = (height < 0);
     if (top_down) height = -height;
     const bool portrait = (height > width);
+    MR_LOGI("sleep", "convert begin: %s %dx%d %ubpp", bmp_path, (int)width, (int)height, (unsigned)bpp);
 
     int final_out_w, final_out_h;
     int crop_x = 0, crop_y = 0;
@@ -388,14 +399,15 @@ bool convert_bmp_to_mgr2_1bit(const char* bmp_path, const char* mgr_out_path,
     // BMPs: a rotated, tiled conversion must otherwise rescan the source once
     // per tile and per plane, multiplying SD-card seeks by roughly 24–26x.
     //
-    // The ESP32-C3 can occasionally lack two contiguous plane-sized blocks
-    // after heap fragmentation. Keep the bounded-memory streaming path below
-    // as a fallback for that case instead of making sleep image conversion
-    // fail.
-    uint8_t* bw_plane  = (uint8_t*)std::malloc(plane_bytes ? plane_bytes : 1);
-    uint8_t* red_plane = (uint8_t*)std::malloc(plane_bytes ? plane_bytes : 1);
+    // The planes normally live in the caller's buffers (the framebuffers). The
+    // ESP32-C3 heap does not reliably hold two of them. Without buffers or
+    // heap, the bounded-memory streaming path below is the fallback.
+    const bool caller_buffers = bw_buf && red_buf && plane_buf_size >= plane_bytes;
+    uint8_t* bw_plane  = caller_buffers ? bw_buf : (uint8_t*)std::malloc(plane_bytes ? plane_bytes : 1);
+    uint8_t* red_plane = caller_buffers ? red_buf : (uint8_t*)std::malloc(plane_bytes ? plane_bytes : 1);
     const bool have_fast_buffers = bw_plane && red_plane;
     if (!have_fast_buffers) {
+        MR_LOGI("sleep", "no memory for two planes, using slow conversion");
         std::free(bw_plane);
         std::free(red_plane);
         bw_plane = nullptr;
@@ -427,6 +439,35 @@ bool convert_bmp_to_mgr2_1bit(const char* bmp_path, const char* mgr_out_path,
         }
     };
 
+    // Source rows for the one-pass path, fetched a block at a time. Seeking to
+    // every row separately costs seconds per image on the SD card, especially
+    // for a bottom-up portrait BMP, where each seek goes backwards. The rows are
+    // visited in file order or in reverse, so a block extends in that direction.
+    constexpr size_t kBlockBytes = 16 * 1024;
+    int block_capacity = std::max(1, (int)(kBlockBytes / (size_t)src_stride));
+    uint8_t* block = nullptr;
+    if (have_fast_buffers && block_capacity > 1)
+        block = (uint8_t*)std::malloc((size_t)block_capacity * src_stride);
+    if (!block)
+        block_capacity = 1;
+    int block_first = 0, block_count = 0;
+    auto read_row = [&](int file_y) -> const uint8_t* {
+        if (file_y < block_first || file_y >= block_first + block_count) {
+            const long long t_read = mr_now_us();
+            block_first = top_down ? file_y : std::max(0, file_y - block_capacity + 1);
+            const int want = std::min(block_capacity, (int)height - block_first);
+            const long pos = (long)data_offset + (long)block_first * src_stride;
+            uint8_t* dst = block ? block : row_buf;
+            block_count = 0;
+            if (std::fseek(f, pos, SEEK_SET) == 0)
+                block_count = (int)(std::fread(dst, 1, (size_t)want * src_stride, f) / (size_t)src_stride);
+            read_us += mr_now_us() - t_read;
+            if (file_y >= block_first + block_count)
+                return nullptr;
+        }
+        return (block ? block : row_buf) + (size_t)(file_y - block_first) * src_stride;
+    };
+
     if (have_fast_buffers) {
         std::memset(bw_plane, 0, plane_bytes);
         std::memset(red_plane, 0, plane_bytes);
@@ -434,16 +475,15 @@ bool convert_bmp_to_mgr2_1bit(const char* bmp_path, const char* mgr_out_path,
             for (int out_y = 0; out_y < final_out_h && ok; ++out_y) {
                 const int src_y = crop_y + out_y * crop_h / final_out_h;
                 const int src_file_y = top_down ? src_y : ((int)height - 1 - src_y);
-                const long row_pos = (long)data_offset + (long)src_file_y * src_stride;
-                if (std::fseek(f, row_pos, SEEK_SET) != 0 ||
-                    std::fread(row_buf, 1, (size_t)src_stride, f) != (size_t)src_stride) {
+                const uint8_t* row = read_row(src_file_y);
+                if (!row) {
                     ok = false;
                     break;
                 }
                 for (int out_x = 0; out_x < final_out_w; ++out_x) {
                     const int sx = crop_x + out_x * crop_w / final_out_w;
                     const PlaneBits pb = quantize_planes(
-                        decode_pixel(row_buf, sx, bpp, palette, is_rgb565), out_x, out_y);
+                        decode_pixel(row, sx, bpp, palette, is_rgb565), out_x, out_y);
                     const size_t offset = (size_t)out_y * FINAL_STRIDE + out_x / 8;
                     const uint8_t bit = (uint8_t)(0x80 >> (out_x & 7));
                     if (pb.bw) bw_plane[offset] |= bit;
@@ -456,16 +496,15 @@ bool convert_bmp_to_mgr2_1bit(const char* bmp_path, const char* mgr_out_path,
             for (int out_x = 0; out_x < final_out_w && ok; ++out_x) {
                 const int src_y = crop_y + out_x * crop_h / final_out_w;
                 const int src_file_y = top_down ? src_y : ((int)height - 1 - src_y);
-                const long row_pos = (long)data_offset + (long)src_file_y * src_stride;
-                if (std::fseek(f, row_pos, SEEK_SET) != 0 ||
-                    std::fread(row_buf, 1, (size_t)src_stride, f) != (size_t)src_stride) {
+                const uint8_t* row = read_row(src_file_y);
+                if (!row) {
                     ok = false;
                     break;
                 }
                 for (int out_y = 0; out_y < final_out_h; ++out_y) {
                     const int sx = crop_x + (crop_w - 1 - out_y * crop_w / final_out_h);
                     const PlaneBits pb = quantize_planes(
-                        decode_pixel(row_buf, sx, bpp, palette, is_rgb565), out_x, out_y);
+                        decode_pixel(row, sx, bpp, palette, is_rgb565), out_x, out_y);
                     const size_t offset = (size_t)out_y * FINAL_STRIDE + out_x / 8;
                     const uint8_t bit = (uint8_t)(0x80 >> (out_x & 7));
                     if (pb.bw) bw_plane[offset] |= bit;
@@ -475,8 +514,11 @@ bool convert_bmp_to_mgr2_1bit(const char* bmp_path, const char* mgr_out_path,
                 report_progress();
             }
         }
+        const long long t_write = mr_now_us();
         if (ok && std::fwrite(bw_plane, 1, plane_bytes, out) != plane_bytes) ok = false;
         if (ok && std::fwrite(red_plane, 1, plane_bytes, out) != plane_bytes) ok = false;
+        MR_LOGI("sleep", "convert: read=%dms write=%dms", (int)(read_us / 1000),
+                (int)((mr_now_us() - t_write) / 1000));
     }
 
     auto write_plane = [&](bool red) {
@@ -550,8 +592,11 @@ bool convert_bmp_to_mgr2_1bit(const char* bmp_path, const char* mgr_out_path,
             write_plane(/*red=*/true);
     }
 
-    std::free(bw_plane);
-    std::free(red_plane);
+    if (!caller_buffers) {
+        std::free(bw_plane);
+        std::free(red_plane);
+    }
+    std::free(block);
     std::free(row_buf);
     std::fclose(f);
     std::fclose(out);
@@ -559,6 +604,8 @@ bool convert_bmp_to_mgr2_1bit(const char* bmp_path, const char* mgr_out_path,
     if (!ok)
         std::remove(mgr_out_path);
 
+    MR_LOGI("sleep", "convert end: ok=%d fast=%d total=%dms", (int)ok, (int)have_fast_buffers,
+            (int)((mr_now_us() - t_start) / 1000));
     return ok;
 }
 

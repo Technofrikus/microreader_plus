@@ -755,6 +755,9 @@ void SettingsScreen::start_convert_() {
     return;
   }
 
+  // Give the controller a valid reference frame before the conversion takes
+  // over the framebuffers as scratch space.
+  buf_->sync_bw_ram();
   convert_phase_ = ConvertPhase::Active;
 }
 
@@ -762,6 +765,7 @@ void SettingsScreen::tick_convert_(const ButtonState& buttons) {
   if (buttons.is_pressed(Button::Button0)) {
     // Cancel
     convert_phase_ = ConvertPhase::Idle;
+    buf_->reset_after_scratch(true);
     toast_original_label_ = get_item_label(idx_convert_sleep_);
     toast_idx_ = idx_convert_sleep_;
     toast_frames_ = 15;
@@ -788,13 +792,15 @@ void SettingsScreen::tick_convert_(const ButtonState& buttons) {
   // Convert one image per tick
   if (convert_bmp_to_mgr2_1bit(convert_srcs_[convert_idx_].c_str(),
                            convert_dsts_[convert_idx_].c_str(),
-                           cfg.physical_width, cfg.physical_height))
+                           cfg.physical_width, cfg.physical_height, nullptr, nullptr, 25,
+                           buf_->scratch_buf1(), buf_->scratch_buf2(), DrawBuffer::kBufSize))
     ++convert_ok_;
   ++convert_idx_;
 
   if (convert_idx_ >= static_cast<int>(convert_srcs_.size())) {
     // Done
     convert_phase_ = ConvertPhase::Idle;
+    buf_->reset_after_scratch(true);
     toast_original_label_ = get_item_label(idx_convert_sleep_);
     toast_idx_ = idx_convert_sleep_;
     toast_frames_ = 15;

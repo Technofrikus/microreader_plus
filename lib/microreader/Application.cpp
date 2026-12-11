@@ -189,7 +189,11 @@ static bool show_bmp_sleep(const char* bmp_path, const char* data_dir, DrawBuffe
                                  buf.config().physical_width,
                                  buf.config().physical_height,
                                  show_sleep_conversion_progress, &buf,
-                                 buf.config().model == DeviceModel::X3 ? 25 : 5);
+                                 buf.config().model == DeviceModel::X3 ? 25 : 5,
+                                 buf.scratch_buf1(), buf.scratch_buf2(), DrawBuffer::kBufSize);
+    // The progress box goes straight to the panel, so nothing needs the
+    // framebuffer contents the conversion just overwrote.
+    buf.reset_after_scratch(true);
     MR_LOGI("sleep", "BMP 1bit convert result: %d cache=%s", (int)cached, cache_path);
   }
   return cached && buf.show_sleep_image(cache_path);

@@ -744,6 +744,25 @@ TEST_F(BmpConverterTest, OneBitWritesTwoPlanes) {
     EXPECT_EQ(mgr2_1b_pixel(m, 400, 240), 0);
 }
 
+TEST_F(BmpConverterTest, OneBitCallerBuffersGiveSameOutput) {
+    auto src = bmp("onebit_buffers.bmp", make_bmp_24(100, 200, 90, 90, 90));
+    auto heap = mgr("onebit_heap.1b.mgr");
+    auto caller = mgr("onebit_caller.1b.mgr");
+    std::vector<uint8_t> bw(800 / 8 * 480, 0xAA), red(800 / 8 * 480, 0x55);
+
+    ASSERT_TRUE(microreader::convert_bmp_to_mgr2_1bit(src.c_str(), heap.c_str(), 800, 480));
+    ASSERT_TRUE(microreader::convert_bmp_to_mgr2_1bit(src.c_str(), caller.c_str(), 800, 480, nullptr, nullptr, 25,
+                                                      bw.data(), red.data(), bw.size()));
+
+    auto a = read_mgr2_1b(heap);
+    auto b = read_mgr2_1b(caller);
+    ASSERT_TRUE(a.valid);
+    ASSERT_TRUE(b.valid);
+    for (int y = 0; y < 480; ++y)
+        for (int x = 0; x < 800; ++x)
+            ASSERT_EQ(mgr2_1b_pixel(a, x, y), mgr2_1b_pixel(b, x, y)) << x << "," << y;
+}
+
 TEST_F(BmpConverterTest, OneBitReportsQuarterProgress) {
     auto src = bmp("onebit_progress.bmp", make_bmp_24(200, 100, 255, 255, 255));
     auto dst = mgr("onebit_progress.1b.mgr");
